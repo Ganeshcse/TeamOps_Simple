@@ -1,0 +1,10 @@
+bin/
+obj/
+logs/
+node_modules/
+dist/
+.angular/
+*.user
+appsettings.Local.json
+secrets.json
+.vs/
