@@ -2,7 +2,7 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
 import {
-  CapacityImportResult, CapacityView, LinkCandidate, LinkedItem, LinkFetchResult, PlannedLoad, PlanInput, PlanResult, PlanStored, Holiday, Leave, NameCheck, ResourceVerification, LogFile, LogResult, MonitoredItem, Resource, Settings, Sprint, SprintMonitor,
+  ChangeFeed, ChangeStatus, MonitoredSearchHit, RefreshResult, CapacityImportResult, CapacityView, LinkCandidate, LinkedItem, LinkFetchResult, PlannedLoad, PlanInput, PlanResult, PlanStored, Holiday, Leave, NameCheck, ResourceVerification, LogFile, LogResult, MonitoredItem, Resource, Settings, Sprint, SprintMonitor,
   SyncLog, SyncResult, Team, TreeResult, UnregisteredAssignee, Velocity,
 } from './models';
 
@@ -36,8 +36,29 @@ export class Api {
   tree(id: number, refresh: boolean) { return this.http.get<TreeResult>(`${this.base}/workitems/${id}/tree`, { params: { refresh } }); }
   monitored() { return this.http.get<MonitoredItem[]>(`${this.base}/monitored`); }
   addMonitored(workItemId: number, note?: string) { return this.http.post<void>(`${this.base}/monitored`, { workItemId, note }); }
+  searchMonitored(q: string) { return this.http.get<MonitoredSearchHit[]>(`${this.base}/monitored/search`, { params: { q } }); }
+  monitoredIds() { return this.http.get<number[]>(`${this.base}/monitored/ids`); }
+  addMonitoredMany(workItemIds: number[]) {
+    return this.http.post<{ added: number; alreadyMonitored: number; notFetched: number }>(`${this.base}/monitored/bulk`, { workItemIds });
+  }
   removeMonitored(id: number) { return this.http.delete<void>(`${this.base}/monitored/${id}`); }
-  refreshMonitored() { return this.http.post<{ monitored: number; itemsRefreshed: number }>(`${this.base}/monitored/refresh`, {}); }
+  refreshMonitored() { return this.http.post<RefreshResult>(`${this.base}/monitored/refresh`, {}); }
+
+  // change feed
+  changes(unreadOnly: boolean, rootId?: number | null, top = 300) {
+    let params = new HttpParams().set('unreadOnly', unreadOnly).set('top', top);
+    if (rootId) params = params.set('rootId', rootId);
+    return this.http.get<ChangeFeed>(`${this.base}/changes`, { params });
+  }
+  unreadChanges() { return this.http.get<{ unread: number }>(`${this.base}/changes/unread-count`); }
+  markChangesRead(rootId?: number | null, upToChangeId?: number | null) {
+    return this.http.post<{ marked: number }>(`${this.base}/changes/read`, { rootId: rootId ?? null, upToChangeId: upToChangeId ?? null });
+  }
+  /** Marks exactly these entries as read or unread. */
+  setChangesRead(changeIds: number[], isRead: boolean) {
+    return this.http.post<{ changed: number }>(`${this.base}/changes/set-read`, { changeIds, isRead });
+  }
+  changeStatus() { return this.http.get<ChangeStatus>(`${this.base}/changes/status`); }
 
   // linked items (read from Azure DevOps on demand)
   availableLinks(id: number) { return this.http.get<LinkCandidate[]>(`${this.base}/workitems/${id}/links/available`); }

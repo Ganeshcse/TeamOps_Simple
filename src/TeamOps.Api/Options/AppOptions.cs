@@ -60,6 +60,12 @@ public class MonitorOptions
     /// <summary>Capacity until the target must exceed the remaining work by this factor, else the plan is "at risk".</summary>
     public decimal PlanRiskBuffer { get; set; } = 1.15m;
 
+    /// <summary>Refresh every monitored item from Azure DevOps on this interval (minutes) so that changes show up in the Changes page without clicking Refresh. 0 = off; the minimum when on is 5.</summary>
+    public int AutoRefreshMinutes { get; set; } = 0;
+
+    /// <summary>Change feed entries older than this many days are deleted.</summary>
+    public int ChangeRetentionDays { get; set; } = 120;
+
     public string[] DoneStates { get; set; } = ["Closed", "Done", "Completed", "Resolved"];
     public string[] RemovedStates { get; set; } = ["Removed"];
     public string[] InProgressStates { get; set; } = ["Active", "In Progress", "Committed", "Doing"];

@@ -90,7 +90,13 @@ const GROUP_ORDER = ['Related', 'Predecessor', 'Successor', 'Tested By', 'Tests'
       } @else {
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Relationship</th><th>Item</th><th>State</th><th>Assigned to</th><th class="num">SP</th><th class="num">Hours left</th><th>Fetched</th><th></th></tr></thead>
+            <thead><tr><th>Relationship</th>
+              <th>Item
+                <button class="link" (click)="monitorAll()" [disabled]="unmonitoredCount() === 0 || monitoring()"
+                        title="Add every fetched linked item to monitoring">
+                  @if (unmonitoredCount() === 0) { ★ All monitored } @else { ☆ Add all to monitoring ({{ unmonitoredCount() }}) }
+                </button>
+              </th><th>State</th><th>Assigned to</th><th class="num">SP</th><th class="num">Hours left</th><th>Fetched</th><th></th></tr></thead>
             <tbody>
               @for (l of stored(); track l.item.workItemId + l.linkType) {
                 <tr>
@@ -106,6 +112,10 @@ const GROUP_ORDER = ['Related', 'Predecessor', 'Successor', 'Tested By', 'Tests'
                   <td class="num">{{ hours(l.item.remainingWork) }}</td>
                   <td class="nowrap">{{ ago(l.fetchedOn) }}</td>
                   <td class="nowrap">
+                    <button (click)="monitorOne(l)" [disabled]="isMonitored(l.item.workItemId)"
+                            [title]="isMonitored(l.item.workItemId) ? 'Already monitored' : 'Add to monitoring'"
+                            [attr.aria-label]="(isMonitored(l.item.workItemId) ? 'Monitored ' : 'Add to monitoring ') + l.item.workItemId">
+                      {{ isMonitored(l.item.workItemId) ? '★' : '☆' }}</button>
                     <a class="btn" routerLink="/work-items" [queryParams]="{ id: l.item.workItemId }" title="Open this item and its children">⌥</a>
                     <a class="btn" routerLink="/plan" [queryParams]="{ id: l.item.workItemId }" title="Plan this item">🗓</a>
                     <button class="danger" (click)="forget(l)" title="Forget this link (the item stays in the local database)" aria-label="Forget link">✕</button>
@@ -142,6 +152,9 @@ export class LinkedItems {
   protected readonly selected = signal<ReadonlySet<string>>(new Set());
   protected readonly withChildren = signal(false);
   protected readonly finding = signal(false);
+  protected readonly monitoring = signal(false);
+  protected readonly monitoredIds = signal<ReadonlySet<number>>(new Set());
+  protected readonly unmonitoredCount = computed(() => new Set(this.stored().map((l) => l.item.workItemId).filter((id) => !this.monitoredIds().has(id))).size);
   protected readonly fetching = signal(false);
 
   protected readonly groups = computed(() => {
@@ -157,6 +170,31 @@ export class LinkedItems {
       this.candidates.set(null);
       this.selected.set(new Set());
       this.loadStored();
+      this.api.monitoredIds().subscribe((ids) => this.monitoredIds.set(new Set(ids)));
+    });
+  }
+
+  protected isMonitored(id: number) { return this.monitoredIds().has(id); }
+
+  protected monitorOne(l: LinkedItem) {
+    this.api.addMonitoredMany([l.item.workItemId]).subscribe(() => {
+      this.monitoredIds.update((s) => new Set(s).add(l.item.workItemId));
+      this.toasts.ok(`${l.item.workItemType} ${l.item.workItemId} added to monitoring.`);
+    });
+  }
+
+  /** Adds every fetched linked item that is not monitored yet. */
+  protected monitorAll() {
+    const ids = [...new Set(this.stored().map((l) => l.item.workItemId).filter((id) => !this.monitoredIds().has(id)))];
+    if (ids.length === 0) return;
+    this.monitoring.set(true);
+    this.api.addMonitoredMany(ids).subscribe({
+      next: (r) => {
+        this.monitoring.set(false);
+        this.monitoredIds.update((s) => new Set([...s, ...ids]));
+        this.toasts.ok(`${r.added} item(s) added to monitoring` + (r.alreadyMonitored ? ` (${r.alreadyMonitored} already monitored)` : '') + '.');
+      },
+      error: () => this.monitoring.set(false),
     });
   }
 

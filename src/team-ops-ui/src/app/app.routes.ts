@@ -5,6 +5,7 @@ export const routes: Routes = [
   { path: 'dashboard', title: 'Sprint Monitor', loadComponent: () => import('./pages/dashboard').then((m) => m.Dashboard) },
   { path: 'work-items', title: 'Work Items', loadComponent: () => import('./pages/work-items').then((m) => m.WorkItems) },
   { path: 'monitored', title: 'Monitored Items', loadComponent: () => import('./pages/monitored').then((m) => m.Monitored) },
+  { path: 'changes', title: 'Changes', loadComponent: () => import('./pages/changes').then((m) => m.Changes) },
   { path: 'plan', title: 'Feature Planner', loadComponent: () => import('./pages/plan').then((m) => m.Plan) },
   { path: 'planned-load', title: 'Planned vs Assigned', loadComponent: () => import('./pages/planned-load').then((m) => m.PlannedLoadPage) },
   { path: 'resources', title: 'Resources & Capacity', loadComponent: () => import('./pages/resources').then((m) => m.Resources) },

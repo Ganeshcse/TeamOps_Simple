@@ -98,7 +98,7 @@ export interface TreeResult { root: TreeNode; contributions: Contribution[]; las
 export interface MonitoredItem {
   item: WorkItem; note: string | null; addedOn: string; rollup: Rollup; childCount: number;
   newChildrenLast7Days: number; newlyAssignedChildren: number; daysToTarget: number | null; daysSinceChange: number; isClosed: boolean;
-  plan: PlanSummary | null;
+  plan: PlanSummary | null; unreadChanges: number; ancestors: Ancestor[];
 }
 export interface VelocityPoint {
   sprintId: number; sprintName: string; start: string | null; finish: string | null;
@@ -109,7 +109,7 @@ export interface Velocity { sprints: VelocityPoint[]; averageCompleted: number; 
 // ---- logs ----
 export interface LogFile { name: string; sizeBytes: number; lastWriteUtc: string; }
 export interface LogEntry { timestamp: string | null; level: string; text: string; }
-export interface LogResult { file: string; totalEntries: number; returned: number; entries: LogEntry[]; }
+export interface LogResult { file: string; totalEntries: number; returned: number; entries: LogEntry[]; counts: Record<string, number>; }
 
 // ---- linked items ----
 export interface LinkCandidate {
@@ -180,3 +180,23 @@ export interface PlannedLoad {
   sprint: { sprintId: number; name: string; teamName: string | null; start: string; finish: string; workingDays: number };
   resources: ResourcePlannedLoad[]; notes: string[];
 }
+
+/** An item under a monitored item that matched the text search. */
+export interface MonitoredSearchHit { rootId: number; workItemId: number; workItemType: string; title: string; state: string; isRoot: boolean; }
+
+// ---- change feed ----
+export interface ChangeItem {
+  changeId: number; workItemId: number; workItemType: string; title: string; state: string;
+  changeType: string; oldValue: string | null; newValue: string | null; changedBy: string | null;
+  changedDate: string | null; detectedOn: string; isRead: boolean;
+  rootId: number; rootType: string; rootTitle: string;
+}
+export interface ChangeFeed { unreadCount: number; changes: ChangeItem[]; }
+export interface ChangeStatus {
+  autoRefreshMinutes: number; lastRunOn: string | null; lastRunSucceeded: boolean | null;
+  lastRunMessage: string | null; nextRunOn: string | null;
+}
+export interface RefreshResult { monitored: number; itemsRefreshed: number; failed: number; newChanges: number; }
+
+/** A parent above a monitored item, nearest first. type/title/state are null when it was never fetched. */
+export interface Ancestor { workItemId: number; workItemType: string | null; title: string | null; state: string | null; stored: boolean; monitored: boolean; }

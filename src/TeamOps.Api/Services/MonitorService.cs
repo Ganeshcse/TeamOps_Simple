@@ -10,7 +10,7 @@ namespace TeamOps.Api.Services;
 /// Pure calculation on data read through stored procedures; nothing here talks to Azure DevOps.
 /// </summary>
 public sealed class MonitorService(
-    TeamRepository teams, ResourceRepository resources, WorkItemRepository items, PlanService planService,
+    TeamRepository teams, ResourceRepository resources, WorkItemRepository items, PlanService planService, ChangeRepository changes,
     IOptionsMonitor<MonitorOptions> monitorOpts, TimeProvider clock)
 {
     private MonitorOptions Opt => monitorOpts.CurrentValue;
@@ -374,13 +374,40 @@ public sealed class MonitorService(
         var refs = await items.GetMonitoredAsync(ct);
         if (refs.Count == 0) return [];
         var roots = (await items.GetByIdsAsync(refs.Select(r => r.WorkItemId), ct)).ToDictionary(r => r.WorkItemId);
+        var unread = await changes.UnreadByRootAsync(ct);
+        var monitoredIds = refs.Select(r => r.WorkItemId).ToHashSet();
+        var known = roots.ToDictionary(k => k.Key, k => k.Value);   // roots plus every parent found below
+        var tried = new HashSet<int>(known.Keys);
+        var pending = known.Values.Where(w => w.ParentId is not null).Select(w => w.ParentId!.Value).Where(tried.Add).ToList();
+        for (var depth = 0; depth < 8 && pending.Count > 0; depth++)
+        {
+            var rows = await items.GetByIdsAsync(pending, ct);
+            foreach (var r in rows) known[r.WorkItemId] = r;
+            pending = rows.Where(r => r.ParentId is not null).Select(r => r.ParentId!.Value).Where(tried.Add).ToList();
+        }
+        List<AncestorDto> AncestorsOf(WorkItemRow w)
+        {
+            var list = new List<AncestorDto>();
+            var next = w.ParentId;
+            while (next is { } id && list.Count < 8)
+            {
+                if (known.TryGetValue(id, out var p))
+                {
+                    list.Add(new AncestorDto(id, p.WorkItemType, p.Title, p.State, true, monitoredIds.Contains(id)));
+                    next = p.ParentId;
+                }
+                else { list.Add(new AncestorDto(id, null, null, null, false, monitoredIds.Contains(id))); break; }
+            }
+            return list;
+        }
         var now = NowUtc;
         var result = new List<MonitoredItemDto>();
 
         foreach (var m in refs)
         {
             if (!roots.TryGetValue(m.WorkItemId, out var root)) continue;
-            var tree = (await items.GetTreeAsync(m.WorkItemId, ct)).Where(w => !IsRemoved(w)).ToList();
+            var tree = (await items.GetTreeAsync(m.WorkItemId, ct)).Where(w => w.WorkItemId == m.WorkItemId || !IsRemoved(w)).ToList();
+            if (tree.Count == 0) tree.Add(root);   // never empty: even a removed item is listed
             var childrenOf = tree.Where(r => r.ParentId is not null).ToLookup(r => r.ParentId!.Value);
             RollupDto Roll(WorkItemRow w, int g) => Rollup(w, g > 12 ? [] : childrenOf[w.WorkItemId].Select(k => Roll(k, g + 1)));
 
@@ -392,8 +419,9 @@ public sealed class MonitorService(
                 descendants.Count(d => IsTask(d) && !IsDone(d) && d.AssignedToName is not null
                                        && (d.AssignedDate ?? d.CreatedDate) >= now.AddDays(-Opt.NewAssignmentDays)),
                 root.TargetDate is { } td ? LocalDate(td).DayNumber - Today.DayNumber : null,
-                (int)(now - lastChange).TotalDays, IsDone(root),
-                await planService.SummarizeAsync(m.WorkItemId, ct)));
+                (int)(now - lastChange).TotalDays, IsDone(root) || IsRemoved(root),
+                await planService.SummarizeAsync(m.WorkItemId, ct),
+                unread.GetValueOrDefault(m.WorkItemId), AncestorsOf(root)));
         }
         return result.OrderBy(r => r.IsClosed).ThenBy(r => r.DaysToTarget ?? int.MaxValue).ToList();
     }

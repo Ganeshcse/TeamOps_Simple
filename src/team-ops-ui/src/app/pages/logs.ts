@@ -27,7 +27,7 @@ const LEVELS = [
           </label>
           <fieldset class="levels" aria-label="Levels">
             @for (l of levels; track l.code) {
-              <label class="check"><input type="checkbox" [checked]="selected().has(l.code)" (change)="toggle(l.code)"> <span class="badge" [class]="l.cls">{{ l.label }}</span></label>
+              <label class="check"><input type="checkbox" [checked]="selected().has(l.code)" (change)="toggle(l.code)"> <span class="badge" [class]="l.cls">{{ l.label }} ({{ count(l.code) }})</span></label>
             }
           </fieldset>
           <label class="field">Search
@@ -87,6 +87,13 @@ export class Logs implements OnDestroy {
   private debounce: ReturnType<typeof setTimeout> | null = null;
 
   protected readonly levelList = computed(() => [...this.selected()]);
+
+  /** Entries per level in the selected file only (cleared while another file is loading). */
+  private readonly counts = computed(() => {
+    const r = this.result();
+    return r && r.file === this.file() ? r.counts : {};
+  });
+  protected count(code: string) { return this.counts()[code] ?? 0; }
 
   constructor() {
     this.api.logFiles().subscribe((f) => {

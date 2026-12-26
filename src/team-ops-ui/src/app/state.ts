@@ -28,6 +28,7 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
   const toasts = inject(Toasts);
   return next(req).pipe(
     catchError((e: HttpErrorResponse) => {
+      if (req.url.endsWith('/changes/unread-count')) return throwError(() => e);   // background poll: stay quiet
       const msg =
         e.status === 0 ? 'Cannot reach the TeamOps API. Is it running on http://localhost:5011 ?'
         : (e.error?.title as string | undefined) ?? e.message;
@@ -45,6 +46,8 @@ export class Context {
   readonly teams = signal<Team[]>([]);
   readonly sprints = signal<Sprint[]>([]);
   readonly settings = signal<Settings | null>(null);
+  /** Unread changes in the monitored items (sidebar badge). */
+  readonly unreadChanges = signal(0);
   readonly teamId = signal<number | null>(this.stored('teamId'));
   readonly sprintId = signal<number | null>(this.stored('sprintId'));
 
@@ -62,7 +65,14 @@ export class Context {
 
   init() {
     this.api.settings().subscribe({ next: (s) => this.settings.set(s) });
+    this.refreshUnread();
+    setInterval(() => this.refreshUnread(), 60_000);
     this.loadTeams();
+  }
+
+  /** Reloads the number of unread changes (quietly; the badge simply keeps its old value on error). */
+  refreshUnread() {
+    this.api.unreadChanges().subscribe({ next: (r) => this.unreadChanges.set(r.unread), error: () => undefined });
   }
 
   loadTeams(thenSprints = true) {

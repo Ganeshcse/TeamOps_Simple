@@ -42,19 +42,49 @@ public class MonitorController(MonitorService monitor, SyncService sync, WorkIte
         return NoContent();
     }
 
+    /// <summary>Ids of the monitored items only (cheap; no calculations).</summary>
+    [HttpGet("monitored/ids")]
+    public async Task<List<int>> MonitoredIds(CancellationToken ct) => (await items.GetMonitoredAsync(ct)).Select(m => m.WorkItemId).ToList();
+
+    /// <summary>Adds several already-fetched items to monitoring at once. Items that are monitored already are left as they are.</summary>
+    [HttpPost("monitored/bulk")]
+    public async Task<MonitorBulkResult> AddMany(MonitorBulkRequest req, CancellationToken ct)
+    {
+        var ids = (req.WorkItemIds ?? []).Where(i => i > 0).Distinct().ToList();
+        if (ids.Count == 0) throw new AppException(400, "Select at least one work item.");
+        if (ids.Count > 500) throw new AppException(400, "At most 500 items can be added at once.");
+
+        var fetched = (await items.GetByIdsAsync(ids, ct)).Select(w => w.WorkItemId).ToHashSet();
+        var monitored = (await items.GetMonitoredAsync(ct)).Select(m => m.WorkItemId).ToHashSet();
+        var added = 0;
+        foreach (var id in ids.Where(fetched.Contains).Where(id => !monitored.Contains(id)))
+        {
+            await items.AddMonitoredAsync(id, null, ct);
+            added++;
+        }
+        var result = new MonitorBulkResult(added, ids.Count(monitored.Contains), ids.Count(id => !fetched.Contains(id)));
+        log.LogInformation("{Added} work item(s) added to monitoring in bulk ({Already} already monitored, {Missing} not fetched)",
+            result.Added, result.AlreadyMonitored, result.NotFetched);
+        return result;
+    }
+
+    /// <summary>Text search over the monitored items and everything fetched below them (title, id, note, assignee, tags).</summary>
+    [HttpGet("monitored/search")]
+    public async Task<List<MonitoredSearchHitDto>> Search([FromQuery] string q, CancellationToken ct)
+    {
+        q = (q ?? "").Trim();
+        if (q.Length < 2) throw new AppException(400, "Type at least 2 characters to search.");
+        if (q.Length > 200) throw new AppException(400, "The search text is too long.");
+        return await items.SearchMonitoredAsync(q, ct);
+    }
+
     [HttpDelete("monitored/{id:int}")]
     public async Task<IActionResult> Remove(int id, CancellationToken ct) =>
         await items.RemoveMonitoredAsync(id, ct) ? NoContent() : NotFound();
 
-    /// <summary>Re-fetches every monitored item and its children from Azure DevOps.</summary>
+    /// <summary>Re-fetches every monitored item and its children from Azure DevOps and records what changed.</summary>
     [HttpPost("monitored/refresh")]
-    public async Task<object> Refresh(CancellationToken ct)
-    {
-        var refs = await items.GetMonitoredAsync(ct);
-        var total = 0;
-        foreach (var m in refs) total += (await sync.SyncHierarchyAsync(m.WorkItemId, ct)).ItemCount;
-        return new { monitored = refs.Count, itemsRefreshed = total };
-    }
+    public Task<MonitorRefreshResult> Refresh(CancellationToken ct) => sync.RefreshAllMonitoredAsync(ct);
 }
 
 [ApiController]

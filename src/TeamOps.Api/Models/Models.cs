@@ -60,6 +60,10 @@ public record MonitoredRef(int WorkItemId, string? Note, DateTime AddedOn);
 
 public record MonitorAddRequest(int WorkItemId, string? Note);
 
+public record MonitorBulkRequest(List<int> WorkItemIds);
+
+public record MonitorBulkResult(int Added, int AlreadyMonitored, int NotFetched);
+
 // ---------- Sync ----------
 public record SyncResult(string Kind, string Target, int ItemCount, string Message);
 
@@ -137,7 +141,10 @@ public record TreeResultDto(TreeNodeDto Root, List<ContributionDto> Contribution
 public record MonitoredItemDto(
     WorkItemRow Item, string? Note, DateTime AddedOn, RollupDto Rollup, int ChildCount,
     int NewChildrenLast7Days, int NewlyAssignedChildren, int? DaysToTarget, int DaysSinceChange, bool IsClosed,
-    PlanSummaryDto? Plan = null);
+    PlanSummaryDto? Plan = null, int UnreadChanges = 0, List<AncestorDto>? Ancestors = null);
+
+/// <summary>A parent above a monitored item (nearest first). Type/Title/State are null when that parent has not been fetched yet.</summary>
+public record AncestorDto(int WorkItemId, string? WorkItemType, string? Title, string? State, bool Stored, bool Monitored);
 
 public record VelocityPointDto(int SprintId, string SprintName, DateOnly? Start, DateOnly? Finish,
                                decimal CommittedPoints, decimal CompletedPoints, int StoryCount, int ClosedStoryCount);
@@ -149,4 +156,24 @@ public record LogFileDto(string Name, long SizeBytes, DateTime LastWriteUtc);
 
 public record LogEntryDto(string? Timestamp, string Level, string Text);
 
-public record LogResultDto(string File, int TotalEntries, int Returned, List<LogEntryDto> Entries);
+/// <summary>Counts is the number of entries per level (ERR, WRN, INF ...) in the whole file, whatever the level and search filters are.</summary>
+public record LogResultDto(string File, int TotalEntries, int Returned, List<LogEntryDto> Entries, Dictionary<string, int> Counts);
+
+// ---------- Change feed ----------
+public record ChangeDto(long ChangeId, int WorkItemId, string WorkItemType, string Title, string State,
+                        string ChangeType, string? OldValue, string? NewValue, string? ChangedBy,
+                        DateTime? ChangedDate, DateTime DetectedOn, bool IsRead,
+                        int RootId, string RootType, string RootTitle);
+
+public record ChangeFeedDto(int UnreadCount, List<ChangeDto> Changes);
+
+public record ChangeMarkReadRequest(long? UpToChangeId, int? RootId);
+
+/// <summary>Marks exactly the listed entries as read (IsRead = true) or unread.</summary>
+public record ChangeSetReadRequest(List<long> ChangeIds, bool IsRead);
+
+public record MonitoredSearchHitDto(int RootId, int WorkItemId, string WorkItemType, string Title, string State, bool IsRoot);
+
+public record ChangeStatusDto(int AutoRefreshMinutes, DateTime? LastRunOn, bool? LastRunSucceeded, string? LastRunMessage, DateTime? NextRunOn);
+
+public record MonitorRefreshResult(int Monitored, int ItemsRefreshed, int Failed, int NewChanges);

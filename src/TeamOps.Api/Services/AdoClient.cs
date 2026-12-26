@@ -322,6 +322,39 @@ public sealed class AdoClient
         return list;
     }
 
+    // ---------------- revision details (discussion text and other edits) ----------------
+    /// <summary>
+    /// Every revision of a work item with its discussion text (System.History) and the fields used to name other edits.
+    /// Uses the stable revisions API (read-only), so it needs no preview features.
+    /// </summary>
+    public async Task<List<RevisionSnapshot>> GetRevisionSnapshotsAsync(int id, CancellationToken ct)
+    {
+        var list = new List<RevisionSnapshot>();
+        for (var skip = 0; skip < 2000; skip += 200)
+        {
+            using var doc = await SendAsync(HttpMethod.Get,
+                $"{Base}/_apis/wit/workItems/{id}/revisions?$top=200&$skip={skip}&{Api}", null, ct);
+            var arr = doc.RootElement.GetProperty("value");
+            foreach (var rev in arr.EnumerateArray())
+            {
+                if (!rev.TryGetProperty("fields", out var f)) continue;
+                var changed = f.TryGetProperty("System.ChangedDate", out var cd) ? ParseUtc(cd.GetString()) : null;
+                if (changed is null) continue;
+                string? By() => f.TryGetProperty("System.ChangedBy", out var cb)
+                    ? (cb.ValueKind == JsonValueKind.Object && cb.TryGetProperty("displayName", out var dn) ? dn.GetString() : cb.ValueKind == JsonValueKind.String ? cb.GetString() : null)
+                    : null;
+                var fields = new Dictionary<string, string?>();
+                foreach (var name in UpdateDetail.WatchedFields.Keys)
+                    if (f.TryGetProperty(name, out var v))
+                        fields[name] = v.ValueKind == JsonValueKind.String ? v.GetString() : v.ValueKind == JsonValueKind.Null ? null : v.GetRawText();
+                var history = f.TryGetProperty("System.History", out var h) && h.ValueKind == JsonValueKind.String ? h.GetString() : null;
+                list.Add(new RevisionSnapshot(rev.TryGetProperty("rev", out var rv) ? rv.GetInt32() : list.Count + 1, changed.Value, By(), history, fields));
+            }
+            if (arr.GetArrayLength() < 200) break;
+        }
+        return list;
+    }
+
     // ---------------- revisions ----------------
     public async Task<List<AdoRevision>> GetRevisionsAsync(int id, CancellationToken ct)
     {

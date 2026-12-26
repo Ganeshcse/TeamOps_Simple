@@ -69,6 +69,8 @@ Notes
 | Requirement | Page |
 |---|---|
 | Epic/Feature/Story/Task monitoring, fetch all children of an item, contribution per person | **Work Items**, **Monitored Items** |
+| See monitored items grouped under their Epic or Feature, with a ☆ for parents that are not monitored | **Monitored Items → Group by parent** |
+| Get told when something changes in a monitored item (state, assignee, SP, remaining hours, target date, sprint, new child items) | **Changes** (feed + unread badge), badge on **Monitored Items**; optional automatic refresh |
 | Pick team, sprint, resource; stories/tasks per resource | **Sprint Monitor** (filters) |
 | Last modified / updated, newly assigned tasks, stale tasks | **Sprint Monitor**, **Monitored Items** |
 | Available days per resource per sprint – manual or Excel upload | **Resources & Capacity** (template download included) |
@@ -117,3 +119,17 @@ Everything here is **local to TeamOps - nothing is ever written to Azure DevOps*
 Resources belong to a team (Resources & Capacity shows the members of the selected team). When a name is added, it is checked against Azure DevOps
 (team members + people seen as assignees in fetched work items) and the exact ADO spelling is suggested, e.g. `Kiran Patil` -> `Patil, Kiran`.
 Work items are matched to a resource by that exact name, so use the verified spelling.
+
+## Changes (what changed in the monitored items)
+
+Every time work items are fetched from Azure DevOps (Refresh on **Monitored Items** or **Changes**, a sprint sync, a hierarchy fetch) the database compares them with what was stored and records the differences: state, assignee, story points, remaining hours, target date, sprint, title, parent, new child items, and – for everything else – a **Comment / update** entry (discussion comments with their text, description or link edits), whatever the item's state (Closed, Resolved, Removed …). The **Changes** page lists them (unread first, grouped by day); the sidebar shows an unread badge and **Monitored Items** shows a badge per item.
+
+Changes are only seen when a fetch happens. To check Azure DevOps by itself, set `Monitor:AutoRefreshMinutes` (e.g. `60`; `0` = off, minimum `5`) in `appsettings.json` – with IIS hosting the app pool is always running, so this works without anyone opening the page. For IIS put the value in `src\TeamOps.Api\appsettings.json` before running `deploy\Deploy-IIS.ps1` (a deploy replaces the `appsettings.json` in the site folder, so editing it there is lost), or set the app pool environment variable `Monitor__AutoRefreshMinutes` and recycle the pool. Entries older than `Monitor:ChangeRetentionDays` (120) are deleted.
+
+In the **Changes** page every entry has a read/unread button, and the top buttons mark all listed entries. A discussion comment shows as a *Comment* with its text; other edits show as an *Update* naming the changed fields. Both are read from the item's revision history (read-only).
+
+After pulling this version run `database\Deploy-Database.ps1` once (adds the `WorkItemChange` and `AutoRefreshState` tables and the `usp_Change_*` procedures) and restart the API.
+
+## Monitored Items: views, search and paging
+
+Four views (**Table**, **Compact**, **Cards**, **Timeline**), summary tiles that filter when clicked, sortable column headers, paging with a sticky header, *Group by parent* (Feature / Epic) with *Collapse all / Expand all*, and a **text search** over the title, ID, note, assignee and tags of the monitored items and of all fetched child items below them. The **Logs** page shows the number of entries per level for the selected file.

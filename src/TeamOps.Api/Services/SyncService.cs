@@ -8,6 +8,7 @@ namespace TeamOps.Api.Services;
 /// <summary>Copies teams, sprints and work items from Azure DevOps into the local SQL Server database.</summary>
 public sealed class SyncService(
     AdoClient ado, TeamRepository teams, WorkItemRepository items, WorkItemLinkRepository links, SyncLogRepository syncLog,
+    ChangeRepository changes,
     IOptionsMonitor<MonitorOptions> monitorOpts, ILogger<SyncService> log)
 {
     private MonitorOptions Mon => monitorOpts.CurrentValue;
@@ -153,9 +154,66 @@ public sealed class SyncService(
         var descendants = await ado.GetDescendantIdsAsync(rootId, ct);
         var all = rootRows.Concat(await ado.GetWorkItemsAsync(descendants.Where(d => d != rootId), ct)).ToList();
         await items.UpsertAsync(all, ct);
+        await AttachCommentTextAsync(all.Select(w => w.WorkItemId), ct);
         return (all.Count, $"{all.Count} work item(s) fetched (root + {all.Count - 1} descendant(s)).");
     }, ct);
 
+
+    /// <summary>
+    /// For "Updated" changes (the item changed but no tracked field did) reads the revisions saved since the previous fetch and
+    /// stores the discussion text (-> a Comment entry) or the names of the other fields that changed, so the Changes page can show them. Best effort: a failure here never fails the refresh.
+    /// </summary>
+    private async Task AttachCommentTextAsync(IEnumerable<int> ids, CancellationToken ct)
+    {
+        List<PendingUpdate> pending;
+        try { pending = (await changes.GetPendingUpdatesAsync(ids, ct)).Take(40).ToList(); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { log.LogWarning(ex, "Could not read pending updates"); return; }
+
+        var failures = 0;
+        foreach (var p in pending)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var summary = UpdateDetail.Summarize(await ado.GetRevisionSnapshotsAsync(p.WorkItemId, ct), p.PreviousChangedDate);
+                // a comment becomes a "Comment" entry; other edits stay an "Update" naming the fields ('' = nothing more known)
+                await changes.SetDetailAsync(p.ChangeId, summary.Text, summary.By, summary.IsComment, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // leave it pending; try again at the next refresh. Stop early when Azure DevOps keeps refusing.
+                log.LogWarning("Could not read the revisions of work item {Id}: {Message}", p.WorkItemId, ex.Message);
+                if (++failures >= 2) break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Re-fetches every monitored item and its children (read-only toward Azure DevOps). A failing item does not stop the others.
+    /// The upsert records what changed; NewChanges is the growth of the unread count.
+    /// </summary>
+    public async Task<MonitorRefreshResult> RefreshAllMonitoredAsync(CancellationToken ct)
+    {
+        var refs = await items.GetMonitoredAsync(ct);
+        var before = (await changes.UnreadByRootAsync(ct)).Values.Sum();
+        int total = 0, failed = 0;
+        Exception? first = null;
+        foreach (var m in refs)
+        {
+            ct.ThrowIfCancellationRequested();
+            try { total += (await SyncHierarchyAsync(m.WorkItemId, ct)).ItemCount; }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                failed++;
+                first ??= ex;
+            }
+        }
+        if (refs.Count > 0 && failed == refs.Count) throw first!;   // nothing worked: surface the real error
+
+        await changes.PurgeAsync(Mon.ChangeRetentionDays, CancellationToken.None);
+        var after = (await changes.UnreadByRootAsync(ct)).Values.Sum();
+        return new MonitorRefreshResult(refs.Count, total, failed, Math.Max(0, after - before));
+    }
     // ---------------- refresh selected items ----------------
     public Task<SyncResult> RefreshItemsAsync(IReadOnlyCollection<int> ids, CancellationToken ct) => RunAsync("Refresh", $"{ids.Count} item(s)", async () =>
     {

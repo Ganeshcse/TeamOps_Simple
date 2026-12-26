@@ -119,6 +119,14 @@ public static class ReaderExtensions
 
     public static bool Bool(this SqlDataReader r, string col) => r.GetBoolean(r.GetOrdinal(col));
 
+    public static long Long(this SqlDataReader r, string col) => r.GetInt64(r.GetOrdinal(col));
+
+    public static bool? BoolN(this SqlDataReader r, string col)
+    {
+        var i = r.GetOrdinal(col);
+        return r.IsDBNull(i) ? null : r.GetBoolean(i);
+    }
+
     public static Guid Guid(this SqlDataReader r, string col) => r.GetGuid(r.GetOrdinal(col));
 
     /// <summary>datetime2 columns hold UTC; mark them so the JSON serializer emits a 'Z' suffix.</summary>

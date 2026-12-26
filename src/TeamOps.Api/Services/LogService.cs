@@ -63,12 +63,13 @@ public sealed partial class LogService(IWebHostEnvironment env)
         Flush();
 
         var total = entries.Count;
+        var counts = entries.GroupBy(e => e.Level).ToDictionary(g => g.Key, g => g.Count());
         IEnumerable<LogEntryDto> q = entries;
         if (wanted.Count > 0) q = q.Where(e => wanted.Contains(e.Level));
         if (!string.IsNullOrWhiteSpace(search)) q = q.Where(e => e.Text.Contains(search, StringComparison.OrdinalIgnoreCase));
 
         // newest first, capped
         var result = q.Reverse().Take(Math.Clamp(max, 1, 5000)).ToList();
-        return new LogResultDto(name, total, result.Count, result);
+        return new LogResultDto(name, total, result.Count, result, counts);
     }
 }

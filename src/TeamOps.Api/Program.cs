@@ -33,6 +33,7 @@ builder.Services.AddSingleton<WorkItemRepository>();
 builder.Services.AddSingleton<SyncLogRepository>();
 builder.Services.AddSingleton<WorkItemLinkRepository>();
 builder.Services.AddSingleton<PlanRepository>();
+builder.Services.AddSingleton<ChangeRepository>();
 
 // ---------- services ----------
 builder.Services.AddSingleton(TimeProvider.System);
@@ -45,6 +46,7 @@ builder.Services.AddScoped<SyncService>();
 builder.Services.AddScoped<PlanService>();
 builder.Services.AddScoped<PlannedLoadService>();
 builder.Services.AddScoped<MonitorService>();
+builder.Services.AddHostedService<AutoRefreshService>();
 
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();

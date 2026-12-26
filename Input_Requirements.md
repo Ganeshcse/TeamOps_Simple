@@ -57,6 +57,7 @@ The objective of Team Operations contains many small features for monitoring of 
 | Secrets/config | `appsettings.json` (rules, connection string); ADO URL, project and PAT in `dotnet user-secrets` |
 | Source control | All DB objects saved as `.sql` under `database/` (tables, types, stored procedures, triggers, optional demo seed); `Deploy-Database.ps1` is idempotent |
 | Dev setup | API `http://localhost:5011`, UI `http://localhost:4200` with `/api` proxied to the API |
+| Background job | `AutoRefreshService` (hosted service): optional refresh of all monitored items every `Monitor:AutoRefreshMinutes` (0 = off, minimum 5); relies on the IIS app pool being always running |
 | Hosting | IIS: one site serving API (in-process ASP.NET Core Module, app pool without managed code, always running) and the built Angular app from `wwwroot`; deployed and updated with `deploy/Deploy-IIS.ps1`; ADO settings as app pool environment variables; Windows authentication to SQL through the app pool identity with `EXECUTE` rights only |
 
 Tech-stack rules: latest stable Angular and ASP.NET; the database is hosted locally; DB scripts are re-runnable (`IF NOT EXISTS` / `CREATE OR ALTER`).
@@ -69,7 +70,7 @@ Tech-stack rules: latest stable Angular and ASP.NET; the database is hosted loca
 - **Hours per story point**: 1 SP = 1 day = 6.5 h (`Monitor:HoursPerStoryPoint`). Story points are read from the work item itself (Epic, Feature, Story); any number is allowed.
 - **Item classes**: Task = type `Task`; Container = `Epic`/`Feature`; Story = any other type. Done states: Closed, Done, Completed, Resolved. `Removed` items are ignored.
 - **Planning window**: the first 2 working days of a sprint (`PlanningDays`). Work added later is flagged.
-- Other thresholds (`appsettings.json → Monitor`): `StaleDays` 3, `NewAssignmentDays` 2, `NotStartedRiskRemainingShare` 0.4, `DefaultAllocationPct` 60, `StoryStaleDays` 7, `PlanRiskBuffer` 1.15.
+- Other thresholds (`appsettings.json → Monitor`): `StaleDays` 3, `NewAssignmentDays` 2, `NotStartedRiskRemainingShare` 0.4, `DefaultAllocationPct` 60, `StoryStaleDays` 7, `PlanRiskBuffer` 1.15, `AutoRefreshMinutes` 0 (off), `ChangeRetentionDays` 120.
 
 ### 3.2 Constraints
 - ADO is **read-only**. Nothing (including plans and target dates) is ever written to ADO.
@@ -96,6 +97,8 @@ Tech-stack rules: latest stable Angular and ASP.NET; the database is hosted loca
 | `AdhocLeave` | Leave per person, sprint and date | Adhoc Leaves |
 | `AuditLog` | Insert/update/delete history of leave and capacity (triggers) | Database triggers |
 | `SyncLog` | History of every ADO fetch | Sync service |
+| `WorkItemChange` | Change feed: one row per detected change (what, old, new, who, when, read flag) | `usp_WorkItem_BulkUpsert` (every sync path), Changes (mark read) |
+| `AutoRefreshState` | Result of the last scheduled refresh | Background refresh |
 | Browser `localStorage` | Selected team and sprint | UI |
 
 ### 3.5 Cross-cutting future scope
@@ -155,7 +158,7 @@ Dedicated spill-over view per story (remaining hours of the story against the co
 - Enter an Epic, Feature or Story id → fetch it and **all descendants** from ADO; or show the stored copy without calling ADO.
 - Hierarchy table: type, state, assignee, own SP and Σ story SP, hours done/left, progress, target date, link to ADO, ☆ add to monitoring.
 - **Contribution** per person: tasks closed/total, hours done and left, SP owned/closed.
-- **Linked items**: *Find linked items in Azure DevOps* lists the item's links (Related, Predecessor, Successor, Tested By, Duplicate, Parent, Child …) grouped by relationship with select-all per group; the user ticks what to fetch, optionally including children; fetched links are shown in a table (open tree, plan, forget).
+- **Linked items**: *Find linked items in Azure DevOps* lists the item's links (Related, Predecessor, Successor, Tested By, Duplicate, Parent, Child …) grouped by relationship with select-all per group; the user ticks what to fetch, optionally including children; fetched links are shown in a table (☆ add to monitoring per row, **Add all to monitoring** in the Item header, open tree, plan, forget).
 - Shortcut to the Feature Planner.
 
 ### Constraints
@@ -178,7 +181,7 @@ Dedicated spill-over view per story (remaining hours of the story against the co
 - Very large trees or the ADO WIQL limit (20 000 results) → incomplete fetch.
 
 ### Data save operations
-`WorkItem` upsert (merge by id); `WorkItemLink` upsert; forgetting a link deletes only the link row (the item stays); every fetch is recorded in `SyncLog`.
+`WorkItem` upsert (merge by id); `WorkItemLink` upsert; `MonitoredItem` insert when a fetched link is added to monitoring (one or all; items already monitored are skipped); forgetting a link deletes only the link row (the item stays); every fetch is recorded in `SyncLog`.
 
 ### Future scope
 Fetch by WIQL query or area path; show link graph; include linked items in roll-ups and plans; compare two fetches to show what changed.
@@ -192,8 +195,15 @@ Fetch by WIQL query or area path; show link graph; include linked items in roll-
 - Everything below a monitored item is monitored with it; expand a row to see the child hierarchy (same table as Work Items) and refresh that item.
 - **Target date** editable inline; **Plan** column shows status, projected finish, days vs target, stories needing attention, unassigned stories, resources to add, and a link to the planner.
 - Insights: new child items in the last 7 days, newly assigned children, no change for 7+ days; overdue rows are highlighted.
+- **Summary tiles** on top (All, Open, Closed, At risk, Late, Overdue, Unread changes, Not planned); a click filters the list by that tile, a second click removes it.
+- **Four views** (remembered in the browser): *Table* (all columns), *Compact* (one short line per item, details on expand), *Cards* (a card per item with progress, target, plan result; "Children" opens the item in the table) and *Timeline* (bar from start – or the day monitoring began – to the target date, filled by progress, ◇ projected finish, red line = today, colour by plan result; items without a target date are listed below).
+- **Sortable columns** (Item, State, Progress, Target date, Plan, Last activity): click once ascending, again descending, a third time back to the default order. Items without a value are always last. Sorting works inside groups.
+- **Paging** (25 / 50 / 100 / All, default 50) with Prev/Next, "↑ Top", sticky table header and sticky group headers; the list scrolls inside its own panel. *Collapse all / Expand all* for groups.
+- **Text search** (at least 2 characters) over the title, ID, note, assignee and tags of the monitored item **and of every fetched child item below it**. Matching words are highlighted and the matching children are listed under their monitored item.
+- **Group by parent** (No grouping / Feature / Epic; remembered in the browser): one header row per Epic or Feature with the number of monitored items under it, collapsible. A parent that is **not monitored** is shown with a hollow ☆ and a "not monitored" tag; clicking ☆ fetches it (with its children) from Azure DevOps and adds it to monitoring. Items without such a parent are listed under "No Feature/Epic above these items"; items whose parent was never fetched under "Parent not fetched yet".
 - **Filters** (applied in the browser): work item type, work item number (partial match), plan (planned = a saved plan with at least one person; not planned), plan result (On track, At risk, Late, No resources planned, No target date, No estimate, Complete), target date from/to. Shows "n of m shown"; one button clears all.
-- *Refresh all from Azure DevOps*; stop monitoring.
+- A red **🔔 n change(s)** badge on a row opens the Changes page for that item (section 7).
+- *Refresh all from Azure DevOps* (reports how many new changes it found); stop monitoring.
 
 ### Constraints
 - Monitoring is per root item; children need not be added individually (a child may be added too).
@@ -203,25 +213,71 @@ Fetch by WIQL query or area path; show link graph; include linked items in roll-
 - Plan summary = the Feature Planner calculation of the saved plan, without what-if.
 - Target shown = plan target, else the ADO target date (labelled "from Azure DevOps").
 - Sorted: open items first, then by days to target.
+- Parent of an item = the item itself if it is of the grouped type, else its nearest stored ancestor of that type (parents are read from the stored `ParentId` chain, up to 8 levels). Groups are sorted by title, unknown/none last. Filters apply first, so a group only counts the items that pass them.
 - Target-date filter uses the target in use (plan target, else ADO); items without a target are excluded while a date filter is active.
+- Search runs in the database on the stored copy (`usp_Monitored_Search`, case-insensitive, `%` and `_` are taken literally); results below the nearest monitored ancestor are attached to it. Paging is applied after filtering, grouping and sorting; changing any of them returns to page 1.
+- Tiles count all monitored items (not only the filtered ones). "Not planned" = open and without a saved plan with people.
 
 ### Validations
-- Only an item already fetched can be added (404 otherwise). Target date must be between years 2000 and 2100.
+- Only an item already fetched can be added (404 for a single add; counted as "not fetched" in a bulk add of at most 500 ids). Target date must be between years 2000 and 2100.
 
 ### Failure modes
+- Search or Azure DevOps problems never block the list: a failed search request just stops the "searching…" indicator and the previous result stays; the search text is limited to 200 characters (400 above that or below 2).
 - Plan summary cannot be calculated → the plan column stays empty and the error is logged; the list still loads.
-- Refresh all runs item by item; if one fails, earlier items stay refreshed.
-- Removed or unreachable items in ADO keep their last stored data.
+- Refresh all runs item by item; an item that fails is counted and logged and the others continue; only if every item fails is the error shown.
+- Removed or unreachable items in ADO keep their last stored data. A monitored item in state Removed is still listed (as closed).
 
 ### Data save operations
 `MonitoredItem` (add/remove, optional note); `WorkItemPlan.TargetDate` through "set target"; refresh updates `WorkItem` and `SyncLog`.
 
 ### Future scope
-Change feed per monitored item (what changed since last visit); alert rules (e.g. no update for N days); grouping by feature/epic; note editing.
+Alert rules (e.g. no update for N days); grouping by feature/epic; note editing.
 
 ---
 
-## 7. Feature Planner
+## 7. Changes
+
+### Features
+- Feed of what changed in the monitored items and everything below them: **state**, **assignee**, **story points**, **remaining hours**, **target date** (ADO), **sprint moved**, **title**, **moved to another parent**, **new child items**, **comment** (text added in the Discussion box, including links, with author) and **update** (any other edit such as description, links, tags or attachments, naming the fields that changed).
+- Each entry shows the old → new value, the item, who changed it in Azure DevOps and when, when TeamOps detected it, and under which monitored item it falls. Grouped by day, newest first; unread entries have a blue dot.
+- **Unread badge** on the sidebar item (refreshes every minute) and per monitored item on the Monitored Items page.
+- Filters: unread only / all, monitored item (also reachable from the badge on Monitored Items), kind of change.
+- **Read / unread**: a button on every row toggles that entry; *Mark all shown as read* and *Mark all shown as unread* at the top act on exactly the rows listed (so the filters count). A row you just changed stays in the list (greyed when read) until you reload or change a filter, so it can be undone. The sidebar badge updates at once.
+- *Refresh from Azure DevOps* runs the same refresh as Monitored Items. Optional **automatic refresh** (`Monitor:AutoRefreshMinutes`); the page shows the last run and its result.
+
+### Constraints
+- Read-only toward Azure DevOps. Changes are found by comparing a fetch with what was stored, so only changes seen at a refresh are listed; several edits between two refreshes appear as one change (first value → last value).
+- Not tracked as a field on purpose: completed hours, original estimate, priority, tags (too noisy). Such an edit still appears as a *Comment / update* entry when it is the only change.
+- The item's state does not matter: Closed, Resolved, Done, Removed and open items are all refreshed and reported the same way.
+- A comment added together with a tracked-field change in the same save (e.g. state and comment) is shown as the field change only.
+- Only items under a monitored item are shown, and only changes detected after the item was added to monitoring.
+
+### Logic
+- Detection runs inside `usp_WorkItem_BulkUpsert` before the update, so every path (sprint sync, hierarchy fetch, refresh, linked items) records changes. Null-safe compare per tracked field.
+- *New item*: not stored before, parent already stored, created within 14 days, and created after the monitored item was added. The first fetch of a whole tree therefore does not flood the feed.
+- *Comment / update*: when an item's last-changed date moved but none of the tracked fields differ, an entry is stored with the previous date. During a monitored-item refresh the app reads the item's **revisions** (stable API 7.1, read-only) saved since then. New discussion text (`System.History`, HTML reduced to plain text, links kept) becomes a **Comment** entry with up to three comments (author and text, newest first); otherwise the entry stays an **Update** and names the changed fields ("Changed: Description, Links"). The lookup is limited to 40 items per refresh and is retried at the next refresh when it fails. Until it has run the entry reads "details are loaded at the next Refresh".
+- Feed = changes joined to the monitored tree (nearest monitored ancestor is the "root"); an item under two monitored items is shown under the nearest one.
+- Old entries are deleted after `ChangeRetentionDays` (120) at each refresh.
+- Automatic refresh: checks every minute whether the interval has passed (the last run time is stored, so restarts do not refresh twice), skips when ADO is not configured, never stops on an error.
+
+### Validations
+- `top` is limited to 1–1000; mark-read accepts an optional change id and monitored item id.
+
+### Failure modes
+- ADO unreachable or PAT wrong: manual refresh shows the error; automatic refresh logs it and stores it as the last result. Unread count keeps its last value when the API is not reachable (no repeated error toasts).
+- An item that cannot be refreshed does not stop the others (counted and logged).
+- Revisions cannot be read (PAT without Work Items (Read), network) → the entry is still listed, shows "details are loaded at the next Refresh (check the Logs)" and the lookup is retried; a warning "Could not read the revisions of work item …" is logged.
+- Items moved out from under a monitored item stop appearing in its feed (their "moved" entry shows under the new parent if that is monitored).
+
+### Data save operations
+`WorkItemChange` (insert by sync, `IsRead` update, purge), `AutoRefreshState` (last scheduled run).
+
+### Future scope
+Alert by e-mail or Teams message; notification rules (e.g. only state changes of Features); per-person digest; which fields changed in an update (from the revisions), attachments as a change kind.
+
+---
+
+## 8. Feature Planner
 
 ### Features
 - Pick any fetched item (id or monitored list) and a team.
@@ -267,7 +323,7 @@ Allocation that varies per sprint; one view of a person's load across all plans;
 
 ---
 
-## 8. Planned vs Assigned
+## 9. Planned vs Assigned
 
 ### Features
 - For the selected team and sprint, per person: **capacity**, **assigned** (real tasks), **planned** (Feature Planner), **to come** (planned and not yet assigned), combined load, free hours, and a bar showing assigned + to come against capacity.
@@ -305,7 +361,7 @@ Weekly/daily heat-map; per-story planned effort (not just per plan item); filter
 
 ---
 
-## 9. Resources & Capacity
+## 10. Resources & Capacity
 
 ### Features
 - **Team members**: add (name verified against ADO), edit hours/day, remove from team, delete.
@@ -342,7 +398,7 @@ Per-day or per-week availability; recurring holidays and country calendars; impo
 
 ---
 
-## 10. Adhoc Leaves
+## 11. Adhoc Leaves
 
 ### Features
 - Add leave for a resource on a date in a sprint (full or half day, optional reason).
@@ -374,7 +430,7 @@ Block duplicate/overlapping leave and weekend/holiday dates; leave ranges and re
 
 ---
 
-## 11. Velocity
+## 12. Velocity
 
 ### Features
 - For the selected team: committed vs completed story points for the last N sprints (default 6, 1–20), average of finished sprints and average of the last three, with chart and table.
@@ -400,7 +456,7 @@ Scope snapshot at sprint start; velocity per person; forecast of completion date
 
 ---
 
-## 12. Sync & Settings
+## 13. Sync & Settings
 
 ### Features
 - Connection status (organization, project, whether a PAT is set; the PAT is never shown); **Test connection**.
@@ -431,10 +487,11 @@ Incremental sync using changed-date; scheduled sync; sync progress indicator; co
 
 ---
 
-## 13. Logs
+## 14. Logs
 
 ### Features
 - List the rolling log files; view one with newest entries first; filter by level (Verbose to Fatal) and text; choose how many entries to show; multi-line entries (stack traces) stay together.
+- Each level shows how many entries the **selected file** holds, e.g. *Error (4) · Warning (10) · Info (1326)*; the numbers change when another file is selected.
 
 ### Constraints
 - Read-only; only files named `*.log` inside the application's `logs` folder can be opened; the file is read while Serilog is still writing to it.
@@ -442,6 +499,7 @@ Incremental sync using changed-date; scheduled sync; sync progress indicator; co
 
 ### Logic
 - Each entry starts with a timestamp and level; following lines belong to the same entry.
+- Level counts cover the whole file and ignore the level, text and "show" filters (so they stay a stable overview); they are returned with every read of the file.
 
 ### Validations
 - File name must match letters, digits, `.`, `_`, `-` and end in `.log`; no path separators or `..` (400). Missing file → 404.

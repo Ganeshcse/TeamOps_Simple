@@ -215,6 +215,11 @@ public sealed class WorkItemRepository(Db db)
     public Task<List<WorkItemRow>> GetTreeAsync(int rootId, CancellationToken ct) =>
         db.QueryAsync("dbo.usp_WorkItem_GetTree", Map, ct, P("RootId", rootId));
 
+    /// <summary>Items under the monitored items whose title, id, note, assignee or tags contain the text.</summary>
+    public Task<List<MonitoredSearchHitDto>> SearchMonitoredAsync(string text, CancellationToken ct) =>
+        db.QueryAsync("dbo.usp_Monitored_Search", r => new MonitoredSearchHitDto(
+            r.Int("RootId"), r.Int("WorkItemId"), r.Str("WorkItemType")!, r.Str("Title")!, r.Str("State")!, r.Bool("IsRoot")), ct, P("Text", text));
+
     public Task<List<int>> GetNeedingRevisionsAsync(int sprintId, CancellationToken ct) =>
         db.QueryAsync("dbo.usp_WorkItem_GetNeedingRevisions", r => r.Int("WorkItemId"), ct, P("SprintId", sprintId));
 
@@ -316,4 +321,66 @@ public sealed class PlanRepository(Db db)
 
     public async Task<bool> DeleteAsync(int workItemId, CancellationToken ct) =>
         await db.SingleAsync("dbo.usp_Plan_Delete", r => r.Int("Affected"), ct, P("WorkItemId", workItemId)) > 0;
+}
+
+/// <summary>One detected change of a synced work item.</summary>
+public record ChangeRow(long ChangeId, int WorkItemId, string WorkItemType, string Title, string State,
+                        string ChangeType, string? OldValue, string? NewValue, string? ChangedBy,
+                        DateTime? ChangedDate, DateTime DetectedOn, bool IsRead,
+                        int RootId, string RootType, string RootTitle);
+
+public record PendingUpdate(long ChangeId, int WorkItemId, DateTime? PreviousChangedDate, DateTime? ChangedDate);
+
+public record AutoRefreshRow(DateTime? LastRunOn, bool? Success, string? Message);
+
+public sealed class ChangeRepository(Db db)
+{
+    public Task<List<ChangeRow>> GetFeedAsync(int top, bool unreadOnly, int? rootId, CancellationToken ct) =>
+        db.QueryAsync("dbo.usp_Change_GetFeed", r => new ChangeRow(
+            r.Long("ChangeId"), r.Int("WorkItemId"), r.Str("WorkItemType")!, r.Str("Title")!, r.Str("State")!,
+            r.Str("ChangeType")!, r.Str("OldValue"), r.Str("NewValue"), r.Str("ChangedBy"),
+            r.Utc("ChangedDate"), r.Utc("DetectedOn")!.Value, r.Bool("IsRead"),
+            r.Int("RootId"), r.Str("RootType")!, r.Str("RootTitle")!), ct,
+            P("Top", top), P("UnreadOnly", unreadOnly), P("RootId", rootId));
+
+    /// <summary>Unread change count per monitored item.</summary>
+    public async Task<Dictionary<int, int>> UnreadByRootAsync(CancellationToken ct) =>
+        (await db.QueryAsync("dbo.usp_Change_UnreadByRoot", r => (Root: r.Int("RootId"), Count: r.Int("Unread")), ct))
+        .ToDictionary(x => x.Root, x => x.Count);
+
+    public async Task<int> MarkReadAsync(long? upToChangeId, int? rootId, CancellationToken ct) =>
+        await db.SingleAsync("dbo.usp_Change_MarkRead", r => r.Int("Marked"), ct,
+            P("UpToChangeId", upToChangeId), P("RootId", rootId));
+
+    public Task<int> PurgeAsync(int days, CancellationToken ct) =>
+        db.SingleAsync("dbo.usp_Change_Purge", r => r.Int("Purged"), ct, P("Days", days));
+
+    /// <summary>Updates (comment / other field) whose text has not been looked up yet, for the given items.</summary>
+    public Task<List<PendingUpdate>> GetPendingUpdatesAsync(IEnumerable<int> ids, CancellationToken ct) =>
+        db.QueryAsync("dbo.usp_Change_GetPendingUpdates", r => new PendingUpdate(
+            r.Long("ChangeId"), r.Int("WorkItemId"),
+            DateTime.TryParse(r.Str("PreviousChangedDate"), System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var d) ? d : null,
+            r.Utc("ChangedDate")), ct, Tvp("Ids", "dbo.IntListTvp", IdTable(ids)));
+
+    /// <summary>Stores what an update contained; asComment turns the entry into a Comment.</summary>
+    public Task SetDetailAsync(long changeId, string detail, string? changedBy, bool asComment, CancellationToken ct) =>
+        db.ExecuteAsync("dbo.usp_Change_SetDetail", ct, P("ChangeId", changeId), P("Detail", detail.Length > 500 ? detail[..500] : detail),
+            P("ChangedBy", changedBy), P("ChangeType", asComment ? "Comment" : null));
+
+    /// <summary>Marks exactly these entries as read or unread. Returns how many actually changed.</summary>
+    public async Task<int> SetReadAsync(IEnumerable<long> ids, bool isRead, CancellationToken ct)
+    {
+        var dt = new DataTable();
+        dt.Columns.Add("Id", typeof(long));
+        foreach (var id in ids.Distinct()) dt.Rows.Add(id);
+        if (dt.Rows.Count == 0) return 0;
+        return await db.SingleAsync("dbo.usp_Change_SetRead", r => r.Int("Changed"), ct, Tvp("Ids", "dbo.BigIntListTvp", dt), P("IsRead", isRead));
+    }
+
+    public Task<AutoRefreshRow?> GetAutoRefreshAsync(CancellationToken ct) =>
+        db.SingleAsync("dbo.usp_AutoRefresh_Get", r => new AutoRefreshRow(r.Utc("LastRunOn"), r.BoolN("Success"), r.Str("Message")), ct);
+
+    public Task SetAutoRefreshAsync(bool success, string message, CancellationToken ct) =>
+        db.ExecuteAsync("dbo.usp_AutoRefresh_Set", ct, P("Success", success), P("Message", message.Length > 500 ? message[..500] : message));
 }

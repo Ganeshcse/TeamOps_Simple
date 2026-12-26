@@ -12,6 +12,7 @@ import { Context, Toasts } from './state';
         @for (n of nav; track n.path) {
           <a [routerLink]="n.path" routerLinkActive="on">
             <span class="ico" aria-hidden="true">{{ n.icon }}</span> {{ n.label }}
+            @if (n.path === '/changes' && ctx.unreadChanges() > 0) { <span class="count" [attr.aria-label]="ctx.unreadChanges() + ' unread changes'">{{ ctx.unreadChanges() > 99 ? '99+' : ctx.unreadChanges() }}</span> }
           </a>
         }
         <div class="grow"></div>
@@ -39,6 +40,7 @@ import { Context, Toasts } from './state';
     .side a:hover { background: #1f3159; text-decoration: none; }
     .side a.on { background: #2a4a8a; color: #fff; }
     .ico { width: 18px; text-align: center; }
+    .count { margin-left: auto; background: #e5484d; color: #fff; border-radius: 999px; font-size: 11px; font-weight: 700; padding: 1px 7px; }
     .grow { flex: 1; }
     .conn { font-size: 12px; padding: 8px 10px; border-radius: 6px; background: #1c3a2f; color: #9be3bd; }
     .conn.bad { background: #4a2420; color: #ffb4ab; }
@@ -56,6 +58,7 @@ export class App implements OnInit {
     { path: '/dashboard', label: 'Sprint Monitor', icon: '▦' },
     { path: '/work-items', label: 'Work Items', icon: '⌥' },
     { path: '/monitored', label: 'Monitored Items', icon: '★' },
+    { path: '/changes', label: 'Changes', icon: '🔔' },
     { path: '/plan', label: 'Feature Planner', icon: '🗓' },
     { path: '/planned-load', label: 'Planned vs Assigned', icon: '⚖' },
     { path: '/resources', label: 'Resources & Capacity', icon: '☺' },
